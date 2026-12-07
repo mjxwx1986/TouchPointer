@@ -92,7 +92,31 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
                 }
             };
 
-            // Android 15+ 签名: (Context, int, boolean, float)；老签名兜底: (Context, int, boolean)
+            // 主路径：Android 14+ 的图标缓存在 InputManagerService 的 PointerIconCache 里，
+            // 缓存命中后不再调用 PointerIcon.getLoadedSystemIcon。hook 它的 native 回调
+            // getLoadedPointerIcon(displayId, type)，每次系统请求图标都按最新设置返回 → 免重启生效
+            try {
+                Class<?> ims = XposedHelpers.findClass(
+                        "com.android.server.input.InputManagerService", lpparam.classLoader);
+                XposedHelpers.findAndHookMethod(ims, "getLoadedPointerIcon",
+                        int.class, int.class, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (param.args.length < 2 || (int) param.args[1] != typeSpotTouch) return;
+                                    XSharedPreferences prefs = openPrefs();
+                                    if (!prefsEnabled(prefs)) return; // 关闭时保留系统白点
+                                    PointerIcon icon = buildIcon(prefs);
+                                    if (icon != null) param.setResult(icon);
+                                } catch (Throwable ignored) {}
+                            }
+                        });
+                XposedBridge.log(TAG + ": [v3] InputManagerService.getLoadedPointerIcon hooked");
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": [v3] IMS hook failed - " + t);
+            }
+
+            // 兜底路径：老系统没有 PointerIconCache，直接 hook PointerIcon 加载
             try {
                 XposedHelpers.findAndHookMethod(PointerIcon.class, "getLoadedSystemIcon",
                         Context.class, int.class, boolean.class, float.class, hook);
