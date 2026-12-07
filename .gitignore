@@ -7,3 +7,8 @@ local.properties
 *.keystore
 app/build/
 *.idsig
+*.idsig
+TouchPointer-v1.0.apk
+TouchPointer-v2.apk
+TouchPointer-v3.apk
+TouchPointer-v3.1-renamed.apk
