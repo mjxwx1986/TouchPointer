@@ -2,11 +2,15 @@ package com.example.touchpointer;
 
 import android.content.Context;
 import android.content.res.XModuleResources;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.PointerIcon;
 
@@ -21,10 +25,12 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * 触摸点替换模块 v2.2：
- *  - hook InputManagerService.getLoadedPointerIcon（Android 14+ 缓存层的取图入口）
- *  - 配置读取双通道：XSharedPreferences → 失败则走 ContentProvider（跨进程，不受 SELinux 限制）
- *  - 支持：启用开关 / 大小 / 透明度 / 触点位置校准 / 自定义图标
+ * 触摸点替换模块 v2.3：
+ *  - hook InputManagerService.getLoadedPointerIcon（缓存层取图入口），返回自定义图标
+ *  - 主动刷新：清空 PointerIconCache 缓存 + mNative.reloadPointerIcons()，让 native 重新取图
+ *      · 开机 systemRunning 之后刷新（此时系统已完成图标预加载）
+ *      · 设置变更时 App 发 notifyChange，系统内 ContentObserver 触发刷新 → 免重启生效
+ *  - 配置双通道：XSharedPreferences → ContentProvider 兜底
  *
  * 作用域：系统框架 (android)
  */
@@ -35,29 +41,34 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
     private static final Uri CONFIG_URI =
             Uri.parse("content://com.example.touchpointer.config/config");
     private static String modulePath;
-    private static Bitmap moduleBitmap; // 内置小手（懒加载）
+    private static Bitmap moduleBitmap;
 
-    // ===== 配置缓存 =====
+    // 配置缓存
     private static XSharedPreferences sPrefs;
     private static boolean sPrefsAvailable = false;
     private static String sProviderJson = null;
     private static long sLastProviderQueryAt = 0;
 
-    // ===== 图标缓存 =====
+    // 图标缓存
     private static PointerIcon cachedIcon;
     private static String cachedFingerprint = null;
 
+    // IMS / 图标缓存对象
+    private static Object sIms = null;
+    private static Object sIconCache = null;
+    private static boolean sObserverRegistered = false;
+    private static long sLastRefreshAt = 0;
+
     private static void log(String msg) {
-        Log.i(TAG, msg);           // 进 logcat，方便 adb 远程诊断
-        XposedBridge.log(TAG + ": " + msg); // 进 LSPosed 模块日志
+        Log.i(TAG, msg);
+        XposedBridge.log(TAG + ": " + msg);
     }
 
     @Override
     public void initZygote(StartupParam startupParam) throws Throwable {
         modulePath = startupParam.modulePath;
-        log("[v2.2] initZygote, path=" + modulePath);
+        log("[v2.3] initZygote, path=" + modulePath);
         try {
-            // 老系统兜底：替换系统 drawable 资源
             XModuleResources modRes = XModuleResources.createInstance(modulePath, null);
             final Drawable hand = modRes.getDrawable(R.drawable.pointer);
             android.content.res.XResources.setSystemWideReplacement(
@@ -75,7 +86,6 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
 
     // ==================== 配置读取 ====================
 
-    /** 配置快照 */
     static class Config {
         boolean enabled = true;
         int scale = 100, alpha = 100, offx = 0, offy = 0;
@@ -109,16 +119,12 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
     }
 
     private static String queryProvider(Context ctx) {
-        long now = android.os.SystemClock.uptimeMillis();
-        if (sProviderJson != null && now - sLastProviderQueryAt < 300) {
-            return sProviderJson; // 节流：300ms 内复用上次结果
-        }
+        long now = SystemClock.uptimeMillis();
+        if (sProviderJson != null && now - sLastProviderQueryAt < 300) return sProviderJson;
         try {
             android.database.Cursor c = ctx.getContentResolver().query(CONFIG_URI, null, null, null, null);
             if (c != null) {
-                if (c.moveToFirst()) {
-                    sProviderJson = c.getString(0);
-                }
+                if (c.moveToFirst()) sProviderJson = c.getString(0);
                 c.close();
             }
         } catch (Throwable t) {
@@ -128,7 +134,6 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
         return sProviderJson;
     }
 
-    /** 读配置：优先 XSharedPreferences，读不到走 Provider */
     private static Config loadConfig(Context ctx) {
         Config cfg = new Config();
         ensurePrefs();
@@ -160,7 +165,6 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
                 }
             }
         }
-        // 两路都失败：用默认值（启用 + 内置小手）
         return cfg;
     }
 
@@ -171,7 +175,7 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
         if (!"android".equals(lpparam.packageName)) return;
         try {
             final int typeSpotTouch = XposedHelpers.getStaticIntField(PointerIcon.class, "TYPE_SPOT_TOUCH");
-            log("[v2.2] in system_server, TYPE_SPOT_TOUCH=" + typeSpotTouch);
+            log("[v2.3] in system_server, TYPE_SPOT_TOUCH=" + typeSpotTouch);
 
             XC_MethodHook spotHook = new XC_MethodHook() {
                 @Override
@@ -180,26 +184,63 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
                         if (param.args.length < 2 || (int) param.args[1] != typeSpotTouch) return;
                         Context ctx = getContext(param);
                         Config cfg = loadConfig(ctx);
-                        if (!cfg.enabled) return; // 关闭时保留系统白点
+                        if (!cfg.enabled) return;
                         PointerIcon icon = buildIcon(cfg);
                         if (icon != null) param.setResult(icon);
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        log("spotHook error: " + t);
+                    }
                 }
             };
 
-            // 主路径：Android 14+ 的图标缓存在 InputManagerService 的 PointerIconCache，
-            // hook 它的 native 回调 getLoadedPointerIcon(displayId, type)，每次取图都按最新配置返回
+            Class<?> imsCls = null;
             try {
-                Class<?> ims = XposedHelpers.findClass(
+                imsCls = XposedHelpers.findClass(
                         "com.android.server.input.InputManagerService", lpparam.classLoader);
-                XposedHelpers.findAndHookMethod(ims, "getLoadedPointerIcon",
-                        int.class, int.class, spotHook);
-                log("IMS.getLoadedPointerIcon hooked OK");
             } catch (Throwable t) {
-                log("IMS hook failed - " + t);
+                log("IMS class not found - " + t);
             }
 
-            // 兜底路径：hook PointerIcon 加载（老系统生效，新系统缓存命中后不经过这里）
+            if (imsCls != null) {
+                // 主路径：缓存层取图入口
+                try {
+                    XposedHelpers.findAndHookMethod(imsCls, "getLoadedPointerIcon",
+                            int.class, int.class, spotHook);
+                    log("IMS.getLoadedPointerIcon hooked OK");
+                } catch (Throwable t) {
+                    log("IMS.getLoadedPointerIcon hook failed - " + t);
+                }
+                // 捕获 IMS 实例
+                try {
+                    XposedBridge.hookAllConstructors(imsCls, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            captureIms(param.thisObject);
+                        }
+                    });
+                    log("IMS constructor hooked OK");
+                } catch (Throwable t) {
+                    log("IMS ctor hook failed - " + t);
+                }
+                // systemRunning 之后：系统刚完成图标预加载，主动刷新
+                try {
+                    XposedHelpers.findAndHookMethod(imsCls, "systemRunning", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            captureIms(param.thisObject);
+                            refreshPointerIcons("after systemRunning");
+                            final Handler h = new Handler(Looper.getMainLooper());
+                            h.postDelayed(() -> refreshPointerIcons("delayed 3s"), 3000);
+                            h.postDelayed(() -> refreshPointerIcons("delayed 10s"), 10000);
+                        }
+                    });
+                    log("IMS.systemRunning hooked OK");
+                } catch (Throwable t) {
+                    log("systemRunning hook failed - " + t);
+                }
+            }
+
+            // 兜底路径：老系统 PointerIcon 加载
             try {
                 XposedHelpers.findAndHookMethod(PointerIcon.class, "getLoadedSystemIcon",
                         Context.class, int.class, boolean.class, float.class, spotHook);
@@ -218,16 +259,85 @@ public class HookEntry implements IXposedHookZygoteInit, IXposedHookLoadPackage 
         }
     }
 
-    /** 从被 hook 的对象/参数里拿 Context */
+    // ==================== 实例捕获 / 刷新 / 监听 ====================
+
+    private static void captureIms(Object ims) {
+        if (ims == null || ims == sIms) return;
+        sIms = ims;
+        try {
+            sIconCache = XposedHelpers.getObjectField(ims, "mPointerIconCache");
+            log("IMS captured, cache=" + (sIconCache != null));
+        } catch (Throwable t) {
+            log("get mPointerIconCache failed - " + t);
+        }
+        registerConfigObserver(ims);
+    }
+
+    /** 清空图标缓存并让 native 重新取图 → 新配置立即生效 */
+    private static void refreshPointerIcons(final String why) {
+        if (sIconCache == null) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastRefreshAt < 200) return;
+        sLastRefreshAt = now;
+        try {
+            Handler h = (Handler) XposedHelpers.getObjectField(sIconCache, "mUiThreadHandler");
+            final Object cache = sIconCache;
+            Runnable task = () -> {
+                try {
+                    Object icons = XposedHelpers.getObjectField(cache, "mLoadedPointerIconsByDisplayAndType");
+                    XposedHelpers.callMethod(icons, "clear");
+                    Object nat = XposedHelpers.getObjectField(cache, "mNative");
+                    XposedHelpers.callMethod(nat, "reloadPointerIcons");
+                    log("pointer icons reloaded (" + why + ")");
+                } catch (Throwable t) {
+                    log("reload failed - " + t);
+                }
+            };
+            if (h != null) h.post(task);
+            else task.run();
+        } catch (Throwable t) {
+            log("refresh failed - " + t);
+        }
+    }
+
+    /** 监听设置变更：App 保存后 notifyChange，这里立即刷新 → 免重启 */
+    private static void registerConfigObserver(Object ims) {
+        if (sObserverRegistered) return;
+        try {
+            Context ctx = (Context) XposedHelpers.callMethod(ims, "getContext");
+            if (ctx == null) {
+                log("observer: no context");
+                return;
+            }
+            ctx.getContentResolver().registerContentObserver(CONFIG_URI, false,
+                    new ContentObserver(new Handler(Looper.getMainLooper())) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            log("config changed → refresh");
+                            refreshPointerIcons("config change");
+                        }
+                    });
+            sObserverRegistered = true;
+            log("config observer registered");
+        } catch (Throwable t) {
+            log("observer register failed - " + t);
+        }
+    }
+
     private static Context getContext(XC_MethodHook.MethodHookParam param) {
         try {
             if (param.thisObject instanceof Context) return (Context) param.thisObject;
-            Object c = XposedHelpers.callMethod(param.thisObject, "getContext"); // IMS extends SystemService
+            Object c = XposedHelpers.callMethod(param.thisObject, "getContext");
             if (c instanceof Context) return (Context) c;
         } catch (Throwable ignored) {}
         try {
             if (param.args.length > 0 && param.args[0] instanceof Context) return (Context) param.args[0];
         } catch (Throwable ignored) {}
+        if (sIms != null) {
+            try {
+                return (Context) XposedHelpers.callMethod(sIms, "getContext");
+            } catch (Throwable ignored) {}
+        }
         return null;
     }
 

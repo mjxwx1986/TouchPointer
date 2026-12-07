@@ -74,8 +74,9 @@ public class MainActivity extends Activity {
         btnBuiltin.setOnClickListener(v -> {
             customBitmap = null;
             sp.edit().putString("icon_b64", "").apply();
+            notifyConfigChanged();
             updatePreview();
-            Toast.makeText(this, "已恢复内置小手，重启生效", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "已恢复内置小手", Toast.LENGTH_SHORT).show();
         });
 
         updatePreview();
@@ -101,6 +102,15 @@ public class MainActivity extends Activity {
         else if (value instanceof Integer) e.putInt(key, (Integer) value);
         else if (value instanceof String) e.putString(key, (String) value);
         e.apply();
+        notifyConfigChanged();
+    }
+
+    /** 通知系统框架里的模块刷新图标（免重启生效） */
+    private void notifyConfigChanged() {
+        try {
+            getContentResolver().notifyChange(
+                    android.net.Uri.parse("content://com.example.touchpointer.config/config"), null);
+        } catch (Exception ignored) {}
     }
 
     private void updateLabels() {
@@ -150,7 +160,7 @@ public class MainActivity extends Activity {
                 scaled.compress(Bitmap.CompressFormat.PNG, 100, bos);
                 save("icon_b64", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
                 updatePreview();
-                Toast.makeText(this, "图标已更新，重启生效", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "图标已更新", Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
                 Toast.makeText(this, "选择失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
             }
