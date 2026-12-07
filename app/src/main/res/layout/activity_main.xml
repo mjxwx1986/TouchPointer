@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FFFFFF">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="小手触点设置"
+            android:textSize="24sp"
+            android:textStyle="bold"
+            android:textColor="#111111" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="把系统的白色触摸点替换成自定义图标（需要 LSPosed 启用 + 系统框架作用域 + 重启生效）"
+            android:textSize="13sp"
+            android:textColor="#666666"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="16dp" />
+
+        <Switch
+            android:id="@+id/sw_enabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="启用替换（关闭后恢复系统白点）"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:id="@+id/lb_scale"
+            android:text="大小：100%"
+            android:textSize="16sp"
+            android:layout_marginTop="20dp" />
+
+        <SeekBar
+            android:id="@+id/sb_scale"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="250" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:id="@+id/lb_alpha"
+            android:text="透明度：100%"
+            android:textSize="16sp"
+            android:layout_marginTop="12dp" />
+
+        <SeekBar
+            android:id="@+id/sb_alpha"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="80" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:id="@+id/lb_offx"
+            android:text="触点横向校准：0"
+            android:textSize="16sp"
+            android:layout_marginTop="12dp" />
+
+        <SeekBar
+            android:id="@+id/sb_offx"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="200" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:id="@+id/lb_offy"
+            android:text="触点纵向校准：0"
+            android:textSize="16sp"
+            android:layout_marginTop="12dp" />
+
+        <SeekBar
+            android:id="@+id/sb_offy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="200" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="图标预览（十字为触点位置）"
+            android:textSize="13sp"
+            android:textColor="#666666"
+            android:layout_marginTop="20dp" />
+
+        <FrameLayout
+            android:layout_width="240dp"
+            android:layout_height="240dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:src="@drawable/crosshair"
+                android:layout_gravity="center" />
+
+            <ImageView
+                android:id="@+id/iv_preview"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center" />
+        </FrameLayout>
+
+        <Button
+            android:id="@+id/btn_pick"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="从相册选择自定义图标"
+            android:layout_marginTop="16dp" />
+
+        <Button
+            android:id="@+id/btn_builtin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="恢复内置小手图标" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="说明：\n· 修改任意设置后需重启手机生效\n· 「触点校准」用于自定义图标：十字代表手指实际点下的位置，调整到指尖对准十字即可\n· 按下时系统的渐隐消失动画是系统自带的\n· 需要开启开发者选项里的「显示触摸操作」才能看到触点"
+            android:textSize="13sp"
+            android:textColor="#666666"
+            android:layout_marginTop="20dp"
+            android:layout_marginBottom="40dp" />
+
+    </LinearLayout>
+</ScrollView>
